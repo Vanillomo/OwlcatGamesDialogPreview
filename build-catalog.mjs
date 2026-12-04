@@ -1,0 +1,142 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+const [game, output] = process.argv.slice(2);
+if (!game || !output) throw new Error('Usage: node build-catalog.mjs <game directory> <output.catalog.js>');
+const archive = path.join(game, 'Modding/WhRtModificationTemplate.tar');
+const root = 'WhRtModificationTemplate/Blueprints/';
+const kinds = /, Blueprint(Dialog|Cue|Answer|AnswersList|CueSequence|SequenceExit|Check|BookPage)$/;
+const nodes = Object.create(null);
+const catalog = [];
+const fd = fs.openSync(archive, 'r');
+const header = Buffer.alloc(512);
+const string = (offset, length) => header.subarray(offset, offset + length).toString('utf8').split('\0')[0];
+let longPath;
+
+const names = Object.create(null);
+const markersFor = {
+  Dialog: ['Conditions', 'ReplaceActions', 'StartActions', 'FinishActions'],
+  Cue: ['Conditions', 'OnShow', 'OnStop'],
+  Answer: ['ShowConditions', 'SelectConditions', 'OnSelect', 'OnCheckSuccess', 'OnCheckFail'],
+  AnswersList: ['Conditions'],
+  BookPage: ['Conditions', 'OnShow'],
+  CueSequence: ['Conditions'],
+  Check: ['Conditions', 'OnCheckSuccessActions', 'OnCheckFailActions'],
+};
+function describe(value) {
+  if (Array.isArray(value)) return value.map(describe).join(', ');
+  if (value && typeof value === 'object') {
+    const type = value.$type?.split(', ').at(-1)?.split('.').at(-1);
+    const fields = Object.entries(value).filter(([key, child]) =>
+      !['$type', 'name', '$id'].includes(key) && child !== null && child !== '' &&
+      (!Array.isArray(child) || child.length) && (key !== 'Not' || child));
+    const content = fields.map(([key, child]) => key + '=' + describe(child)).join(', ');
+    return type ? type + (content ? '(' + content + ')' : '') : content;
+  }
+  return String(value);
+}
+function markers(data, kind) {
+  const result = [];
+  for (const field of markersFor[kind] ?? []) {
+    const container = data[field];
+    const items = container?.Conditions ?? container?.Actions;
+    if (!items?.length) continue;
+    const operation = container.Operation ? ' [' + container.Operation + ']' : '';
+    result.push({ label: field + operation, items: items.map(describe) });
+  }
+  const flag = (label, value) => {
+    if (value) result.push({ label, items: [] });
+  };
+  flag('Once', data.ShowOnce);
+  flag('Once in current dialog', data.ShowOnceCurrentDialog);
+  flag('Random', [data.Continue, data.NextCue, data.FirstCue].some(value => value?.Strategy === 'Random'));
+  if (data.CharacterSelection?.SelectionType && data.CharacterSelection.SelectionType !== 'Clear') {
+    flag('Selection: ' + data.CharacterSelection.SelectionType, true);
+  }
+  if (data.SoulMarkRequirement?.Value) {
+    flag('Soul Mark: ' + data.SoulMarkRequirement.Direction + ' + ' + data.SoulMarkRequirement.Value, true);
+  }
+  if (data.ShowCheck && (data.ShowCheck.Type || data.ShowCheck.DC) && data.ShowCheck.Type !== 'Unknown') {
+    flag('Show Check: ' + describe(data.ShowCheck), true);
+  }
+  if (kind === 'Check') flag('Check: ' + [data.Type, data.Difficulty, data.DC].filter(value => value != null).join(' / '), true);
+  return result;
+}
+
+
+try {
+  const limit = fs.fstatSync(fd).size;
+  for (let position = 0; position + 512 <= limit;) {
+    fs.readSync(fd, header, 0, 512, position);
+    if (!header[0]) break;
+    const size = parseInt(string(124, 12).trim(), 8);
+    const start = position + 512;
+    if (!Number.isSafeInteger(size) || size < 0 || start + size > limit) throw new Error('Invalid tar header at ' + position);
+    position = start + Math.ceil(size / 512) * 512;
+    const type = string(156, 1);
+    const read = () => {
+      const bytes = Buffer.alloc(size);
+      if (fs.readSync(fd, bytes, 0, size, start) !== size) throw new Error('Truncated tar entry at ' + start);
+      return bytes.toString('utf8').replace(/^\uFEFF/, '');
+    };
+    if (type === 'x' || type === 'L') {
+      const metadata = read();
+      longPath = type === 'L' ? metadata.split('\0')[0] : metadata.match(/^\d+ path=(.+)$/m)?.[1];
+      continue;
+    }
+    const member = longPath ?? [string(345, 155), string(0, 100)].filter(Boolean).join('/');
+    longPath = undefined;
+    if (!member.startsWith(root) || !member.endsWith('.jbp')) continue;
+    const raw = read();
+    if (!raw.includes(', Blueprint')) continue;
+    const { AssetId: id, Data: data } = JSON.parse(raw);
+    if (!id || !data) continue;
+    const label = path.posix.basename(member, '.jbp');
+    const nameKey = [data.LocalizedName, data.CharacterName, data.m_CharacterName, data.m_LocalizedName, data.DisplayName, data.m_DisplayName]
+      .map(value => value?.stringkey || value?.m_Key).find(Boolean);
+    names[id] = { label, nameKey };
+    const kind = data.$type?.match(kinds)?.[1];
+    if (!id || !kind) continue;
+    const relative = member.slice(root.length);
+    const edges = [];
+    for (const field of ['FirstCue', 'Cues', 'Continue', 'Answers', 'NextCue', 'm_Success', 'm_Fail', 'Exit', 'm_Exit', 'm_Cues']) {
+      const refs = data[field]?.Cues ?? data[field];
+      for (const ref of Array.isArray(refs) ? refs : [refs]) {
+        if (typeof ref === 'string' && /^!bp_[a-f0-9]{32}$/i.test(ref)) edges.push({ field, id: ref.slice(4) });
+      }
+    }
+    if (nodes[id]) throw new Error('Duplicate node ' + id);
+    const speaker = data.Speaker ?? {};
+    const speakerId = typeof speaker.m_Blueprint === 'string' ? speaker.m_Blueprint.replace(/^!bp_/, '') : undefined;
+    nodes[id] = {
+      name: label, kind, key: data.Text?.m_Key || undefined, edges,
+      markers: markers(data, kind), speakerId,
+      speaker: kind === 'Answer' ? '玩家选项' : data.IsNarratorText ? '旁白' : speaker.NoSpeaker ? '无说话人' : undefined,
+    };
+    if (kind === 'Dialog') catalog.push({ id, path: relative });
+  }
+} finally {
+  fs.closeSync(fd);
+}
+
+if (!catalog.length) throw new Error('No Dialog assets found');
+catalog.sort((a, b) => a.path.localeCompare(b.path, 'en', { numeric: true }));
+const localization = path.join(game, 'WH40KRT_Data/StreamingAssets/Localization/zhCN.json');
+const locale = JSON.parse(fs.readFileSync(localization, 'utf8').replace(/^\uFEFF/, '')).strings;
+const strings = Object.create(null);
+for (const { key } of Object.values(nodes)) {
+  if (key && typeof locale[key]?.Text === 'string') strings[key] = locale[key].Text;
+}
+const ref = /!bp_([a-f0-9]{32})/gi;
+for (const node of Object.values(nodes)) {
+  const identity = names[node.speakerId];
+  if (!node.speaker && node.speakerId) node.speaker = locale[identity?.nameKey]?.Text || identity?.label || node.speakerId;
+  if (!node.speaker && node.kind === 'Cue' && node.key) node.speaker = '说话人未指定';
+  delete node.speakerId;
+  for (const marker of node.markers) {
+    marker.items = marker.items.map(item => item.replace(ref, (match, id) => names[id]?.label ?? match));
+  }
+}
+const outputData = JSON.stringify({ catalog, nodes, strings }).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+fs.writeFileSync(output, 'globalThis.RT_DIALOG_DATA = ' + outputData + ';\n');
+console.log({ dialogs: catalog.length, nodes: Object.keys(nodes).length, strings: Object.keys(strings).length, output });
