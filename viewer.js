@@ -2,6 +2,98 @@ const folders = document.querySelector('#folders');
 const dialog = document.querySelector('#dialog');
 const status = document.querySelector('#status');
 
+const minimap = createMinimap(dialog, document.querySelector('#minimap'));
+const localeNames = {
+  deDE: 'Deutsch', enGB: 'English', esES: 'Español', frFR: 'Français', jaJP: '日本語',
+  ruRU: 'Русский', trTR: 'Türkçe', zhCN: '简体中文',
+};
+let languages = ['zhCN'];
+const downloads = new Map();
+
+function loadLocale(id) {
+  if (globalThis.RT_DIALOG_LOCALES?.[id]) return Promise.resolve();
+  if (!downloads.has(id)) {
+    downloads.set(id, new Promise((resolve, reject) => {
+      const script = element('script');
+      script.src = 'locales/' + encodeURIComponent(id) + '.js';
+      script.onload = () => {
+        script.remove();
+        if (globalThis.RT_DIALOG_LOCALES?.[id]) resolve();
+        else reject(new Error(id));
+      };
+      script.onerror = () => { script.remove(); reject(new Error(id)); };
+      document.head.append(script);
+    }).catch(error => {
+      downloads.delete(id);
+      throw error;
+    }));
+  }
+  return downloads.get(id);
+}
+
+function translations(container) {
+  const key = container.dataset.textKey;
+  container.replaceChildren();
+  for (const id of languages) {
+    const translation = element('div');
+    translation.className = 'translation';
+    translation.lang = id.slice(0, 2) + '-' + id.slice(2);
+    const strings = globalThis.RT_DIALOG_LOCALES?.[id];
+    translation.append(element('small', localeNames[id] ?? id),
+      element('p', strings ? strings[key] ?? '此语言缺少文本' : '语言数据暂不可用'));
+    container.append(translation);
+  }
+}
+
+function configureLanguages(ids) {
+  const picker = document.querySelector('#language-picker');
+  const options = document.querySelector('#language-options');
+  const summary = document.querySelector('#language-summary');
+  const message = document.querySelector('#language-status');
+  const ordered = [...ids].sort((a, b) => {
+    const rank = id => id === 'zhCN' ? 0 : id === 'enGB' ? 1 : 2;
+    return rank(a) - rank(b) || a.localeCompare(b);
+  });
+  const inputs = ordered.map(id => {
+    const label = element('label');
+    const input = element('input');
+    input.type = 'checkbox';
+    input.value = id;
+    input.checked = languages.includes(id);
+    label.append(input, document.createTextNode(localeNames[id] ?? id));
+    options.append(label);
+    return input;
+  });
+
+  let revision = 0;
+  async function update() {
+    const current = ++revision;
+    const choices = inputs.filter(input => input.checked).map(input => input.value);
+    for (const input of inputs) input.disabled = input.checked && choices.length === 1;
+    summary.textContent = '对照语言 · ' + choices.length;
+    message.textContent = '';
+    const results = await Promise.allSettled(choices.map(loadLocale));
+    if (current !== revision) return;
+    languages = choices;
+    for (const container of dialog.querySelectorAll('.translations')) translations(container);
+    const failures = choices.filter((_, index) => results[index].status === 'rejected');
+    message.textContent = failures.length ? '无法载入：' + failures.map(id => localeNames[id] ?? id).join('、') : '';
+    minimap.refresh();
+  }
+
+  options.addEventListener('change', update);
+  document.addEventListener('pointerdown', event => {
+    if (picker.open && !picker.contains(event.target)) picker.open = false;
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && picker.open) {
+      picker.open = false;
+      summary.focus();
+    }
+  });
+  return update();
+}
+
 function element(tag, text) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -31,13 +123,24 @@ function branch(data, id, rendered = new Set(), field) {
   card.dataset.kind = entry.kind;
   card.append(element('strong', entry.name));
   if (entry.speaker) card.append(element('small', entry.speaker));
-  if (entry.key) card.append(element('p', data.strings[entry.key] ?? '缺少中文文本'));
+  if (entry.key) {
+    const texts = element('div');
+    texts.className = 'translations';
+    texts.dataset.textKey = entry.key;
+    translations(texts);
+    card.append(texts);
+  }
   for (const marker of entry.markers) {
     const block = element('div');
     block.className = 'marker';
     block.append(element('small', marker.label));
     for (const item of marker.items) block.append(element('div', item));
     card.append(block);
+  }
+  if (entry.kind === 'Cue') {
+    const end = element('span', 'End');
+    end.className = 'cue-end';
+    card.append(end);
   }
   if (entry.edges.length) {
     const children = element('div');
@@ -49,7 +152,7 @@ function branch(data, id, rendered = new Set(), field) {
 }
 
 function populate(data) {
-  if (!Array.isArray(data?.catalog) || !data.nodes || !data.strings) throw new Error('目录文件格式不正确');
+  if (!Array.isArray(data?.catalog) || !data.nodes || !Array.isArray(data.localeIds)) throw new Error('目录文件格式不正确');
   const tree = new Map();
   for (const entry of data.catalog) {
     const parts = entry.path.replace(/^World\/Dialogs\//, '').split('/');
@@ -78,7 +181,10 @@ function populate(data) {
           selected?.removeAttribute('aria-current');
           button.setAttribute('aria-current', 'true');
           selected = button;
-          dialog.replaceChildren(element('h1', entry.name), element('small', entry.path), branch(data, entry.id));
+          const graph = branch(data, entry.id);
+          dialog.replaceChildren(element('h1', entry.name), element('small', entry.path), graph);
+          dialog.scrollTo(0, 0);
+          minimap.show(graph);
         };
         parent.append(button);
       }
@@ -92,7 +198,7 @@ function populate(data) {
 }
 
 if (globalThis.RT_DIALOG_DATA) {
-  populate(globalThis.RT_DIALOG_DATA);
+  configureLanguages(globalThis.RT_DIALOG_DATA.localeIds).then(() => populate(globalThis.RT_DIALOG_DATA));
 } else {
   status.textContent = "网页数据尚未生成";
 }

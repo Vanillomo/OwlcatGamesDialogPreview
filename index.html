@@ -4,8 +4,26 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>行商浪人 · 原版对话</title>
 <link rel="stylesheet" href="style.css">
-<header><strong>行商浪人 · 原版对话</strong><span id="status" role="status"></span></header>
-<main><nav id="folders" aria-label="原版对话目录"></nav><article id="dialog"><h1>原版对话目录</h1><p>正在加载原版对话目录。</p></article></main>
+<header>
+  <strong>行商浪人 · 原版对话</strong>
+  <span id="status" role="status"></span>
+  <details id="language-picker">
+    <summary id="language-summary">对照语言</summary>
+    <div id="language-options" role="group" aria-label="对照语言"></div>
+  </details>
+  <span id="language-status" role="status"></span>
+</header>
+<main>
+  <nav id="folders" aria-label="原版对话目录"></nav>
+  <div class="workspace">
+    <article id="dialog" tabindex="0" aria-label="对话图"><h1>原版对话目录</h1><p>正在加载原版对话目录。</p></article>
+    <details id="minimap" open hidden>
+      <summary>缩略导航</summary>
+      <canvas id="overview" width="192" height="120" tabindex="0" aria-label="拖动视口框或使用方向键移动对话图"></canvas>
+    </details>
+  </div>
+</main>
 <script defer src="dialog.catalog.js"></script>
+<script defer src="minimap.js"></script>
 <script defer src="viewer.js"></script>
 </html>

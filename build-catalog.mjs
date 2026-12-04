@@ -121,22 +121,36 @@ try {
 
 if (!catalog.length) throw new Error('No Dialog assets found');
 catalog.sort((a, b) => a.path.localeCompare(b.path, 'en', { numeric: true }));
-const localization = path.join(game, 'WH40KRT_Data/StreamingAssets/Localization/zhCN.json');
-const locale = JSON.parse(fs.readFileSync(localization, 'utf8').replace(/^\uFEFF/, '')).strings;
-const strings = Object.create(null);
-for (const { key } of Object.values(nodes)) {
-  if (key && typeof locale[key]?.Text === 'string') strings[key] = locale[key].Text;
-}
+const directory = path.join(game, 'WH40KRT_Data/StreamingAssets/Localization');
+const localeIds = fs.readdirSync(directory)
+  .filter(file => /^[a-z]{2}[A-Z]{2}\.json$/.test(file))
+  .map(file => path.basename(file, '.json'))
+  .sort();
+const readLocale = id => JSON.parse(fs.readFileSync(path.join(directory, id + '.json'), 'utf8').replace(/^\uFEFF/, '')).strings;
+const chinese = readLocale('zhCN');
 const ref = /!bp_([a-f0-9]{32})/gi;
+const keys = new Set();
 for (const node of Object.values(nodes)) {
   const identity = names[node.speakerId];
-  if (!node.speaker && node.speakerId) node.speaker = locale[identity?.nameKey]?.Text || identity?.label || node.speakerId;
-  if (!node.speaker && node.kind === 'Cue' && node.key) node.speaker = '说话人未指定';
+  if (!node.speaker && node.speakerId) node.speaker = chinese[identity?.nameKey]?.Text || identity?.label || node.speakerId;
   delete node.speakerId;
+  if (node.key) keys.add(node.key);
   for (const marker of node.markers) {
     marker.items = marker.items.map(item => item.replace(ref, (match, id) => names[id]?.label ?? match));
   }
 }
-const outputData = JSON.stringify({ catalog, nodes, strings }).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-fs.writeFileSync(output, 'globalThis.RT_DIALOG_DATA = ' + outputData + ';\n');
-console.log({ dialogs: catalog.length, nodes: Object.keys(nodes).length, strings: Object.keys(strings).length, output });
+
+const json = data => JSON.stringify(data).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+const localeFolder = path.join(path.dirname(output), 'locales');
+fs.mkdirSync(localeFolder, { recursive: true });
+for (const id of localeIds) {
+  const locale = id === 'zhCN' ? chinese : readLocale(id);
+  const strings = Object.create(null);
+  for (const key of keys) {
+    if (typeof locale[key]?.Text === 'string') strings[key] = locale[key].Text;
+  }
+  const assignment = 'globalThis.RT_DIALOG_LOCALES ??= Object.create(null);\n';
+  fs.writeFileSync(path.join(localeFolder, id + '.js'), assignment + 'globalThis.RT_DIALOG_LOCALES[' + json(id) + '] = ' + json(strings) + ';\n');
+}
+fs.writeFileSync(output, 'globalThis.RT_DIALOG_DATA = ' + json({ catalog, nodes, localeIds }) + ';\n');
+console.log({ dialogs: catalog.length, nodes: Object.keys(nodes).length, keys: keys.size, locales: localeIds, output });
