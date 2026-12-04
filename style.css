@@ -179,3 +179,5 @@ body > header { flex-wrap: nowrap; gap: clamp(.35rem, .8vw, .9rem); min-width: 4
 #current-search input { min-width: 1rem; }
 #language-status { position: absolute; right: 1rem; top: 100%; background: #222830; padding-inline: .25rem; }
 @media (max-width: 1200px) { body > header > #status { display: none; } }
+
+#game-picker { flex: none; max-width: 100%; color: #efd08d; background: #20262c; border: 1px solid #57646a; border-radius: .3rem; padding: .32rem .45rem; font: inherit; font-weight: 700; cursor: pointer; }

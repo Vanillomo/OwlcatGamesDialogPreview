@@ -1,3 +1,21 @@
+const currentUrl = new URL(location.href);
+const activeGame = currentUrl.searchParams.get('game') === 'wrath' ? 'wrath' : 'rogue-trader';
+const gamePicker = document.querySelector('#game-picker');
+gamePicker.value = activeGame;
+document.title = gamePicker.selectedOptions[0].textContent;
+
+function gameAsset(filename) {
+  return (activeGame === 'wrath' ? 'wrath/' : '') + filename;
+}
+
+gamePicker.addEventListener('change', () => {
+  if (gamePicker.value === 'wrath') currentUrl.searchParams.set('game', 'wrath');
+  else currentUrl.searchParams.delete('game');
+  currentUrl.hash = '';
+  location.assign(currentUrl.href);
+});
+
+
 const folders = document.querySelector('#folders');
 const dialog = document.querySelector('#dialog');
 const status = document.querySelector('#status');
@@ -120,7 +138,7 @@ markerPicker.addEventListener('change', updateMarkers);
 
 const localeNames = {
   deDE: 'Deutsch', enGB: 'English', esES: 'Español', frFR: 'Français', jaJP: '日本語',
-  ruRU: 'Русский', trTR: 'Türkçe', zhCN: '简体中文',
+  itIT: 'Italiano', ptBR: 'Português (Brasil)', ruRU: 'Русский', trTR: 'Türkçe', zhCN: '简体中文',
 };
 let languages = ['zhCN'];
 const downloads = new Map();
@@ -146,7 +164,7 @@ function requestLocaleScript(url) {
 }
 
 async function downloadLocale(id) {
-  const path = 'locales/' + encodeURIComponent(id);
+  const path = gameAsset('locales/' + encodeURIComponent(id));
   if (typeof DecompressionStream === 'function') {
     try {
       await requestLocaleScript(path + '.packed.js');
@@ -485,9 +503,16 @@ function populate(data) {
   status.textContent = data.catalog.length + ' 段对话';
 }
 
-if (globalThis.RT_DIALOG_DATA) {
-  configureLanguages(globalThis.RT_DIALOG_DATA.localeIds);
-  populate(globalThis.RT_DIALOG_DATA);
-} else {
-  status.textContent = "网页数据尚未生成";
-}
+const catalogScript = element('script');
+catalogScript.src = gameAsset('dialog.catalog.js');
+catalogScript.onload = () => {
+  const data = globalThis.RT_DIALOG_DATA;
+  if (!data?.catalog) {
+    status.textContent = '对话目录无法读取';
+    return;
+  }
+  configureLanguages(data.localeIds);
+  populate(data);
+};
+catalogScript.onerror = () => { status.textContent = '对话目录载入失败'; };
+document.head.append(catalogScript);

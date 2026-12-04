@@ -5,7 +5,10 @@
 <title>战锤40K行商浪人</title>
 <link rel="stylesheet" href="style.css">
 <header>
-  <strong>战锤40K行商浪人</strong>
+  <select id="game-picker" aria-label="切换游戏">
+    <option value="rogue-trader">战锤40K行商浪人</option>
+    <option value="wrath">开拓者正义之怒</option>
+  </select>
   <button id="directory-toggle" type="button" aria-controls="folders" aria-expanded="true">收起目录</button>
   <button id="search-toggle" type="button" aria-controls="search-results" aria-expanded="false" hidden>展开搜索结果</button>
   <span id="status" role="status"></span>
@@ -88,7 +91,6 @@
   </div>
 
 </main>
-<script defer src="dialog.catalog.js"></script>
 <script defer src="minimap.js"></script>
 <script defer src="search.js"></script>
 <script defer src="viewer.js"></script>

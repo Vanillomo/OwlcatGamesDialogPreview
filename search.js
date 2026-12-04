@@ -113,7 +113,7 @@ function configureSearch(data, jump) {
     if (globalThis.RT_DIALOG_SEARCH) return Promise.resolve(globalThis.RT_DIALOG_SEARCH);
     loading ??= new Promise((resolve, reject) => {
       const script = element('script');
-      script.src = 'dialog.search.js';
+      script.src = gameAsset('dialog.search.js');
       script.onload = () => {
         script.remove();
         if (globalThis.RT_DIALOG_SEARCH) resolve(globalThis.RT_DIALOG_SEARCH);

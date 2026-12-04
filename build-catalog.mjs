@@ -1,16 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { packLocale } from './pack-locales.mjs';
+import { zipBlueprints } from './zip-blueprints.mjs';
 import { blueprintId, inspectSearchFields, writeSearchIndex } from './search-index.mjs';
 
-const [game, output] = process.argv.slice(2);
-if (!game || !output) throw new Error('Usage: node build-catalog.mjs <game directory> <output.catalog.js>');
+const [game, output, mode] = process.argv.slice(2);
+const wrath = mode === 'wrath';
+if (!game || !output) throw new Error('Usage: node build-catalog.mjs <game directory> <output.catalog.js> [wrath]');
 const archive = path.join(game, 'Modding/WhRtModificationTemplate.tar');
 const root = 'WhRtModificationTemplate/Blueprints/';
 const kinds = /, Blueprint(Dialog|Cue|Answer|AnswersList|CueSequence|SequenceExit|Check|BookPage)$/;
 const nodes = Object.create(null);
 const catalog = [];
-const fd = fs.openSync(archive, 'r');
 const header = Buffer.alloc(512);
 const string = (offset, length) => header.subarray(offset, offset + length).toString('utf8').split('\0')[0];
 let longPath;
@@ -82,73 +83,84 @@ function markers(data, kind) {
 }
 
 
-try {
-  const limit = fs.fstatSync(fd).size;
-  for (let position = 0; position + 512 <= limit;) {
-    fs.readSync(fd, header, 0, 512, position);
-    if (!header[0]) break;
-    const size = parseInt(string(124, 12).trim(), 8);
-    const start = position + 512;
-    if (!Number.isSafeInteger(size) || size < 0 || start + size > limit) throw new Error('Invalid tar header at ' + position);
-    position = start + Math.ceil(size / 512) * 512;
-    const type = string(156, 1);
-    const read = () => {
-      const bytes = Buffer.alloc(size);
-      if (fs.readSync(fd, bytes, 0, size, start) !== size) throw new Error('Truncated tar entry at ' + start);
-      return bytes.toString('utf8').replace(/^\uFEFF/, '');
-    };
-    if (type === 'x' || type === 'L') {
-      const metadata = read();
-      longPath = type === 'L' ? metadata.split('\0')[0] : metadata.match(/^\d+ path=(.+)$/m)?.[1];
-      continue;
-    }
-    const member = longPath ?? [string(345, 155), string(0, 100)].filter(Boolean).join('/');
-    longPath = undefined;
-    if (!member.startsWith(root) || !member.endsWith('.jbp')) continue;
-    const raw = read();
-    const startsDialog = /, (StartDialog|CommandStartDialog|EtudeBracketOverrideDialog)"/.test(raw);
-    if (!startsDialog && !raw.includes(', Blueprint')) continue;
-    const { AssetId: id, Data: data } = JSON.parse(raw);
-    if (!id || !data) continue;
-    const label = path.posix.basename(member, '.jbp');
-    const nameKey = [data.LocalizedName, data.CharacterName, data.m_CharacterName, data.m_LocalizedName, data.DisplayName, data.m_DisplayName]
-      .map(value => value?.stringkey || value?.m_Key).find(Boolean);
-    names[id] = { label, nameKey, kind: data.$type?.split(", ").at(-1), portrait: blueprintId(data.m_Portrait), companion: member.startsWith(root + 'Units/Companions/') };
-    const kind = data.$type?.match(kinds)?.[1];
-    if (kind || startsDialog) inspectSearchFields(data, kind, fields, starts, nodeNumber);
-    if (!kind) continue;
-    nodeNumber++;
-    const relative = member.slice(root.length);
-    const edges = [];
-    for (const field of ['FirstCue', 'Cues', 'Continue', 'Answers', 'NextCue', 'm_Success', 'm_Fail', 'Exit', 'm_Exit', 'm_Cues']) {
-      const refs = data[field]?.Cues ?? data[field];
-      for (const ref of Array.isArray(refs) ? refs : [refs]) {
-        if (typeof ref === 'string' && /^!bp_[a-f0-9]{32}$/i.test(ref)) edges.push({ field, id: ref.slice(4) });
+function* tarBlueprints() {
+  const fd = fs.openSync(archive, 'r');
+  try {
+    const limit = fs.fstatSync(fd).size;
+    for (let position = 0; position + 512 <= limit;) {
+      fs.readSync(fd, header, 0, 512, position);
+      if (!header[0]) break;
+      const size = parseInt(string(124, 12).trim(), 8);
+      const start = position + 512;
+      if (!Number.isSafeInteger(size) || size < 0 || start + size > limit) throw new Error('Invalid tar header at ' + position);
+      position = start + Math.ceil(size / 512) * 512;
+      const type = string(156, 1);
+      const read = () => {
+        const bytes = Buffer.alloc(size);
+        if (fs.readSync(fd, bytes, 0, size, start) !== size) throw new Error('Truncated tar entry at ' + start);
+        return bytes.toString('utf8').replace(/^\uFEFF/, '');
+      };
+      if (type === 'x' || type === 'L') {
+        const metadata = read();
+        longPath = type === 'L' ? metadata.split('\0')[0] : metadata.match(/^\d+ path=(.+)$/m)?.[1];
+        continue;
       }
+      const member = longPath ?? [string(345, 155), string(0, 100)].filter(Boolean).join('/');
+      longPath = undefined;
+      if (!member.startsWith(root) || !member.endsWith('.jbp')) continue;
+      yield [member.slice(root.length), read()];
     }
-    if (nodes[id]) throw new Error('Duplicate node ' + id);
-    const speaker = data.Speaker ?? {};
-    const speakerId = blueprintId(speaker.m_Blueprint);
-    nodes[id] = {
-      name: label, kind, key: data.Text?.m_Key || undefined, edges,
-      markers: markers(data, kind), speakerId, portraitId: blueprintId(speaker.m_SpeakerPortrait),
-      silent: Boolean(data.IsNarratorText || speaker.NoSpeaker),
-      speaker: kind === 'Cue' && (data.IsNarratorText || speaker.NoSpeaker) ? '旁白' : undefined,
-    };
-    if (kind === 'Dialog') catalog.push({ id, path: relative });
+  } finally {
+    fs.closeSync(fd);
   }
-} finally {
-  fs.closeSync(fd);
+}
+
+const blueprints = wrath ? zipBlueprints(path.join(game, 'blueprints.zip')) : tarBlueprints();
+for (const [member, raw] of blueprints) {
+  const startsDialog = /, (StartDialog|CommandStartDialog|EtudeBracketOverrideDialog)"/.test(raw);
+  if (!startsDialog && !raw.includes(', Blueprint')) continue;
+  const { AssetId: id, Data: data } = JSON.parse(raw);
+  if (!id || !data) continue;
+  const label = path.posix.basename(member, '.jbp');
+  const nameKey = [data.LocalizedName, data.CharacterName, data.m_CharacterName, data.m_LocalizedName, data.DisplayName, data.m_DisplayName]
+    .map(value => value?.stringkey || value?.m_Key).find(Boolean);
+  names[id] = { label, nameKey, kind: data.$type?.split(", ").at(-1), portrait: blueprintId(data.m_Portrait), companion: member.startsWith('Units/Companions/') };
+  const kind = data.$type?.match(kinds)?.[1];
+  if (kind || startsDialog) inspectSearchFields(data, kind, fields, starts, nodeNumber);
+  if (!kind) continue;
+  nodeNumber++;
+  const relative = member;
+  const edges = [];
+  for (const field of ['FirstCue', 'Cues', 'Continue', 'Answers', 'NextCue', 'm_Success', 'm_Fail', 'Exit', 'm_Exit', 'm_Cues']) {
+    const refs = data[field]?.Cues ?? data[field];
+    for (const ref of Array.isArray(refs) ? refs : [refs]) {
+      if (typeof ref === 'string' && /^!bp_[a-f0-9]{32}$/i.test(ref)) edges.push({ field, id: ref.slice(4) });
+    }
+  }
+  if (nodes[id]) throw new Error('Duplicate node ' + id);
+  const speaker = data.Speaker ?? {};
+  const speakerId = blueprintId(speaker.m_Blueprint);
+  nodes[id] = {
+    name: label, kind, key: data.Text?.m_Key || data.Text?.stringkey || undefined, edges,
+    markers: markers(data, kind), speakerId, portraitId: blueprintId(speaker.m_SpeakerPortrait),
+    silent: Boolean(data.IsNarratorText || speaker.NoSpeaker),
+    speaker: kind === 'Cue' && (data.IsNarratorText || speaker.NoSpeaker) ? '旁白' : undefined,
+  };
+  if (kind === 'Dialog') catalog.push({ id, path: relative });
 }
 
 if (!catalog.length) throw new Error('No Dialog assets found');
 catalog.sort((a, b) => a.path.localeCompare(b.path, 'en', { numeric: true }));
-const directory = path.join(game, 'WH40KRT_Data/StreamingAssets/Localization');
+const directory = path.join(game, (wrath ? 'Wrath_Data' : 'WH40KRT_Data') + '/StreamingAssets/Localization');
 const localeIds = fs.readdirSync(directory)
   .filter(file => /^[a-z]{2}[A-Z]{2}\.json$/.test(file))
   .map(file => path.basename(file, '.json'))
   .sort();
-const readLocale = id => JSON.parse(fs.readFileSync(path.join(directory, id + '.json'), 'utf8').replace(/^\uFEFF/, '')).strings;
+const readLocale = id => {
+  const strings = JSON.parse(fs.readFileSync(path.join(directory, id + '.json'), 'utf8').replace(/^\uFEFF/, '')).strings;
+  if (wrath) for (const key of Object.keys(strings)) if (typeof strings[key] === 'string') strings[key] = { Text: strings[key] };
+  return strings;
+};
 const chinese = readLocale('zhCN');
 console.log(writeSearchIndex(output, { catalog, nodes, names, fields, starts, chinese, english: readLocale('enGB') }));
 const ref = /!bp_([a-f0-9]{32})/gi;
