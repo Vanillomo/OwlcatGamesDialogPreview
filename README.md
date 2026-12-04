@@ -10,4 +10,4 @@
 node build-catalog.mjs "E:/SteamLibrary/steamapps/common/Warhammer 40,000 Rogue Trader" "dialog.catalog.js"
 ```
 
-源码和预生成的 `dialog.catalog.js`、`locales/` 放在同一目录。网页自动读取这份静态数据，可以直接用浏览器打开，也可以通过静态站点托管。浏览时无需选择或导入文件。
+源码和预生成的 `dialog.catalog.js`、`dialog.search.js`、`locales/` 放在同一目录。网页自动读取这份静态数据，可以直接用浏览器打开，也可以通过静态站点托管。浏览时无需选择或导入文件。

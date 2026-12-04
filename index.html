@@ -6,7 +6,29 @@
 <link rel="stylesheet" href="style.css">
 <header>
   <strong>行商浪人 · 原版对话</strong>
+  <button id="directory-toggle" type="button" aria-controls="folders" aria-expanded="true">收起目录</button>
   <span id="status" role="status"></span>
+  <form id="search-form" role="search">
+    <select id="search-mode" aria-label="搜索方式">
+      <option value="character">角色名</option>
+      <option value="field">字段名</option>
+    </select>
+    <input id="search-term" type="search" placeholder="输入角色名或字段名" aria-label="搜索内容" required>
+    <button type="submit">搜索</button>
+  </form>
+  <details id="marker-picker">
+    <summary>Extended Markers</summary>
+    <div id="marker-options" role="group" aria-label="展开条件">
+      <label><input id="markers-enabled" type="checkbox"> 显示 Extended Markers</label>
+      <fieldset id="marker-types" disabled>
+        <legend>显示内容</legend>
+        <label><input type="checkbox" value="conditions" checked> 前置条件</label>
+        <label><input type="checkbox" value="show" checked> 选项显示条件</label>
+        <label><input type="checkbox" value="select" checked> 选项可选条件</label>
+        <label><input type="checkbox" value="other" checked> 动作与其他标记</label>
+      </fieldset>
+    </div>
+  </details>
   <details id="language-picker">
     <summary id="language-summary">对照语言</summary>
     <div id="language-options" role="group" aria-label="对照语言"></div>
@@ -14,16 +36,29 @@
   <span id="language-status" role="status"></span>
 </header>
 <main>
-  <nav id="folders" aria-label="原版对话目录"></nav>
+  <aside id="sidebar" aria-label="对话导航">
+    <nav id="folders" aria-label="原版对话目录"></nav>
+<section id="search-results" aria-label="搜索结果" hidden>
+  <div class="search-toolbar">
+    <strong id="search-count" role="status"></strong>
+    <select id="search-chapter" aria-label="筛选搜索结果的章节"></select>
+    <button id="search-close" type="button">返回目录</button>
+  </div>
+  <div id="search-list"></div>
+</section>
+  </aside>
+  <div id="sidebar-handle" role="separator" tabindex="0" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-controls="sidebar"></div>
   <div class="workspace">
     <article id="dialog" tabindex="0" aria-label="对话图"><h1>原版对话目录</h1><p>正在加载原版对话目录。</p></article>
     <details id="minimap" open hidden>
       <summary>缩略导航</summary>
+      <div class="overview-controls"><button id="overview-size" type="button" aria-pressed="false">放大导航</button></div>
       <canvas id="overview" width="192" height="120" tabindex="0" aria-label="拖动视口框或使用方向键移动对话图"></canvas>
     </details>
   </div>
 </main>
 <script defer src="dialog.catalog.js"></script>
 <script defer src="minimap.js"></script>
+<script defer src="search.js"></script>
 <script defer src="viewer.js"></script>
 </html>

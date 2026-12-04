@@ -1,6 +1,7 @@
 function createMinimap(scroller, panel) {
   const canvas = panel.querySelector('canvas');
   const context = canvas.getContext('2d');
+  const sizeButton = panel.querySelector('#overview-size');
   let graph;
   let geometry;
   let frame = 0;
@@ -92,10 +93,28 @@ function createMinimap(scroller, panel) {
     scroller.scrollBy(offset[0] * scroller.clientWidth / 3, offset[1] * scroller.clientHeight / 3);
   });
 
-  panel.addEventListener('toggle', () => schedule(true));
+  function setLarge(large) {
+    panel.classList.toggle('is-large', large);
+    sizeButton.textContent = large ? '返回对话图' : '放大导航';
+    sizeButton.setAttribute('aria-pressed', String(large));
+    schedule(true);
+  }
+
+  sizeButton.addEventListener('click', () => setLarge(!panel.classList.contains('is-large')));
+  panel.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && panel.classList.contains('is-large')) {
+      setLarge(false);
+      sizeButton.focus();
+    }
+  });
+  panel.addEventListener('toggle', () => {
+    if (!panel.open) setLarge(false);
+    schedule(true);
+  });
 
   const observer = new ResizeObserver(() => schedule(true));
   observer.observe(scroller);
+  observer.observe(canvas);
   scroller.addEventListener('scroll', () => schedule(), { passive: true });
   return {
     show(next) {

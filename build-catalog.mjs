@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { blueprintId, inspectSearchFields, writeSearchIndex } from './search-index.mjs';
 
 const [game, output] = process.argv.slice(2);
 if (!game || !output) throw new Error('Usage: node build-catalog.mjs <game directory> <output.catalog.js>');
@@ -14,6 +15,9 @@ const string = (offset, length) => header.subarray(offset, offset + length).toSt
 let longPath;
 
 const names = Object.create(null);
+const fields = new Map();
+let nodeNumber = 0;
+const starts = new Map();
 const markersFor = {
   Dialog: ['Conditions', 'ReplaceActions', 'StartActions', 'FinishActions'],
   Cue: ['Conditions', 'OnShow', 'OnStop'],
@@ -23,14 +27,19 @@ const markersFor = {
   CueSequence: ['Conditions'],
   Check: ['Conditions', 'OnCheckSuccessActions', 'OnCheckFailActions'],
 };
-function describe(value) {
-  if (Array.isArray(value)) return value.map(describe).join(', ');
+function describe(value, references) {
+  if (Array.isArray(value)) return value.map(item => describe(item, references)).join(', ');
   if (value && typeof value === 'object') {
     const type = value.$type?.split(', ').at(-1)?.split('.').at(-1);
+    const target = type === 'CueSeen' ? value.m_Cue : type === 'AnswerSelected' ? value.m_Answer : undefined;
+    if (references && typeof target === 'string' && /^!bp_[a-f0-9]{32}$/i.test(target)) {
+      references.push(target.slice(4).toLowerCase());
+    }
+
     const fields = Object.entries(value).filter(([key, child]) =>
       !['$type', 'name', '$id'].includes(key) && child !== null && child !== '' &&
       (!Array.isArray(child) || child.length) && (key !== 'Not' || child));
-    const content = fields.map(([key, child]) => key + '=' + describe(child)).join(', ');
+    const content = fields.map(([key, child]) => key + '=' + describe(child, references)).join(', ');
     return type ? type + (content ? '(' + content + ')' : '') : content;
   }
   return String(value);
@@ -42,7 +51,15 @@ function markers(data, kind) {
     const items = container?.Conditions ?? container?.Actions;
     if (!items?.length) continue;
     const operation = container.Operation ? ' [' + container.Operation + ']' : '';
-    result.push({ label: field + operation, items: items.map(describe) });
+    result.push({
+      field,
+      label: field + operation,
+      items: items.map(item => {
+        const references = [];
+        const text = describe(item, references);
+        return { text, references };
+      }),
+    });
   }
   const flag = (label, value) => {
     if (value) result.push({ label, items: [] });
@@ -88,15 +105,18 @@ try {
     longPath = undefined;
     if (!member.startsWith(root) || !member.endsWith('.jbp')) continue;
     const raw = read();
-    if (!raw.includes(', Blueprint')) continue;
+    const startsDialog = raw.includes(', StartDialog"');
+    if (!startsDialog && !raw.includes(', Blueprint')) continue;
     const { AssetId: id, Data: data } = JSON.parse(raw);
     if (!id || !data) continue;
     const label = path.posix.basename(member, '.jbp');
     const nameKey = [data.LocalizedName, data.CharacterName, data.m_CharacterName, data.m_LocalizedName, data.DisplayName, data.m_DisplayName]
       .map(value => value?.stringkey || value?.m_Key).find(Boolean);
-    names[id] = { label, nameKey };
+    names[id] = { label, nameKey, kind: data.$type?.split(", ").at(-1), portrait: blueprintId(data.m_Portrait), companion: member.startsWith(root + 'Units/Companions/') };
     const kind = data.$type?.match(kinds)?.[1];
-    if (!id || !kind) continue;
+    if (kind || startsDialog) inspectSearchFields(data, kind, fields, starts, nodeNumber);
+    if (!kind) continue;
+    nodeNumber++;
     const relative = member.slice(root.length);
     const edges = [];
     for (const field of ['FirstCue', 'Cues', 'Continue', 'Answers', 'NextCue', 'm_Success', 'm_Fail', 'Exit', 'm_Exit', 'm_Cues']) {
@@ -107,10 +127,11 @@ try {
     }
     if (nodes[id]) throw new Error('Duplicate node ' + id);
     const speaker = data.Speaker ?? {};
-    const speakerId = typeof speaker.m_Blueprint === 'string' ? speaker.m_Blueprint.replace(/^!bp_/, '') : undefined;
+    const speakerId = blueprintId(speaker.m_Blueprint);
     nodes[id] = {
       name: label, kind, key: data.Text?.m_Key || undefined, edges,
-      markers: markers(data, kind), speakerId,
+      markers: markers(data, kind), speakerId, portraitId: blueprintId(speaker.m_SpeakerPortrait),
+      silent: Boolean(data.IsNarratorText || speaker.NoSpeaker),
       speaker: kind === 'Answer' ? '玩家选项' : data.IsNarratorText ? '旁白' : speaker.NoSpeaker ? '无说话人' : undefined,
     };
     if (kind === 'Dialog') catalog.push({ id, path: relative });
@@ -128,15 +149,30 @@ const localeIds = fs.readdirSync(directory)
   .sort();
 const readLocale = id => JSON.parse(fs.readFileSync(path.join(directory, id + '.json'), 'utf8').replace(/^\uFEFF/, '')).strings;
 const chinese = readLocale('zhCN');
+console.log(writeSearchIndex(output, { catalog, nodes, names, fields, starts, chinese, english: readLocale('enGB') }));
 const ref = /!bp_([a-f0-9]{32})/gi;
 const keys = new Set();
 for (const node of Object.values(nodes)) {
   const identity = names[node.speakerId];
   if (!node.speaker && node.speakerId) node.speaker = chinese[identity?.nameKey]?.Text || identity?.label || node.speakerId;
   delete node.speakerId;
+  delete node.portraitId;
+  delete node.silent;
   if (node.key) keys.add(node.key);
   for (const marker of node.markers) {
-    marker.items = marker.items.map(item => item.replace(ref, (match, id) => names[id]?.label ?? match));
+    marker.items = marker.items.map(item => {
+      const parts = [];
+      let start = 0;
+      for (const match of item.text.matchAll(ref)) {
+        const id = match[1].toLowerCase();
+        const label = names[id]?.label ?? match[0];
+        parts.push(item.text.slice(start, match.index));
+        parts.push(item.references.includes(id) && nodes[id] ? { id, label } : label);
+        start = match.index + match[0].length;
+      }
+      parts.push(item.text.slice(start));
+      return parts.some(part => typeof part === 'object') ? parts : parts.join('');
+    });
   }
 }
 
