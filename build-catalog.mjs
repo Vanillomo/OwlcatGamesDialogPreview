@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { packLocale } from './pack-locales.mjs';
 import { blueprintId, inspectSearchFields, writeSearchIndex } from './search-index.mjs';
 
 const [game, output] = process.argv.slice(2);
@@ -185,6 +186,7 @@ for (const id of localeIds) {
   for (const key of keys) {
     if (typeof locale[key]?.Text === 'string') strings[key] = locale[key].Text;
   }
+  packLocale(localeFolder, id, strings);
   const assignment = 'globalThis.RT_DIALOG_LOCALES ??= Object.create(null);\n';
   fs.writeFileSync(path.join(localeFolder, id + '.js'), assignment + 'globalThis.RT_DIALOG_LOCALES[' + json(id) + '] = ' + json(strings) + ';\n');
 }

@@ -125,26 +125,59 @@ const localeNames = {
 let languages = ['zhCN'];
 const downloads = new Map();
 
+const loadingFailures = new Set();
+
+function requestLocaleScript(url) {
+  return new Promise((resolve, reject) => {
+    const script = element('script');
+    script.src = url;
+    const finish = error => {
+      clearTimeout(timeout);
+      script.onload = script.onerror = null;
+      script.remove();
+      if (error) reject(error);
+      else resolve();
+    };
+    const timeout = setTimeout(() => finish(new Error('下载超时')), 25000);
+    script.onload = () => finish();
+    script.onerror = () => finish(new Error('下载失败'));
+    document.head.append(script);
+  });
+}
+
+async function downloadLocale(id) {
+  const path = 'locales/' + encodeURIComponent(id);
+  if (typeof DecompressionStream === 'function') {
+    try {
+      await requestLocaleScript(path + '.packed.js');
+      const base64 = globalThis.RT_DIALOG_LOCALE_PAYLOADS?.[id];
+      if (!base64) throw new Error('语言包为空');
+      const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+      const response = new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')));
+      (globalThis.RT_DIALOG_LOCALES ??= Object.create(null))[id] = await response.json();
+      delete globalThis.RT_DIALOG_LOCALE_PAYLOADS[id];
+      return;
+    } catch {
+      // Continue with the plain script on older deployments or after a failed compressed download.
+    }
+  }
+  await requestLocaleScript(path + '.js');
+  if (!globalThis.RT_DIALOG_LOCALES?.[id]) throw new Error('语言包为空');
+}
+
 function loadLocale(id) {
   if (globalThis.RT_DIALOG_LOCALES?.[id]) return Promise.resolve();
   if (!downloads.has(id)) {
-    downloads.set(id, new Promise((resolve, reject) => {
-      const script = element('script');
-      script.src = 'locales/' + encodeURIComponent(id) + '.js';
-      script.onload = () => {
-        script.remove();
-        if (globalThis.RT_DIALOG_LOCALES?.[id]) resolve();
-        else reject(new Error(id));
-      };
-      script.onerror = () => { script.remove(); reject(new Error(id)); };
-      document.head.append(script);
-    }).catch(error => {
+    loadingFailures.delete(id);
+    downloads.set(id, downloadLocale(id).catch(error => {
       downloads.delete(id);
+      loadingFailures.add(id);
       throw error;
     }));
   }
   return downloads.get(id);
 }
+
 
 function translations(container) {
   const key = container.dataset.textKey;
@@ -155,7 +188,7 @@ function translations(container) {
     translation.lang = id.slice(0, 2) + '-' + id.slice(2);
     const strings = globalThis.RT_DIALOG_LOCALES?.[id];
     translation.append(element('small', localeNames[id] ?? id),
-      element('p', strings ? strings[key] ?? '此语言缺少文本' : '语言数据暂不可用'));
+      element('p', strings ? strings[key] ?? '此语言缺少文本' : loadingFailures.has(id) ? '语言数据暂不可用' : '正在载入…'));
     container.append(translation);
   }
 }
@@ -181,21 +214,42 @@ function configureLanguages(ids) {
   });
 
   let revision = 0;
-  async function update() {
+  function update() {
     const current = ++revision;
     const choices = inputs.filter(input => input.checked).map(input => input.value);
     for (const input of inputs) input.disabled = input.checked && choices.length === 1;
     summary.textContent = '对照语言 · ' + choices.length;
-    message.textContent = '';
-    const results = await Promise.allSettled(choices.map(loadLocale));
-    if (current !== revision) return;
     languages = choices;
-    document.dispatchEvent(new Event('preview-language-change'));
-    for (const container of dialog.querySelectorAll('.translations')) translations(container);
-    const failures = choices.filter((_, index) => results[index].status === 'rejected');
-    message.textContent = failures.length ? '无法载入：' + failures.map(id => localeNames[id] ?? id).join('、') : '';
-    minimap.refresh();
+    const waiting = new Set(choices.filter(id => !globalThis.RT_DIALOG_LOCALES?.[id]));
+    const failed = new Set();
+
+    function render() {
+      if (current !== revision) return;
+      const labels = ids => [...ids].map(id => localeNames[id] ?? id).join('、');
+      const notes = [];
+      if (waiting.size) notes.push('正在载入：' + labels(waiting));
+      if (failed.size) notes.push('载入失败：' + labels(failed) + '。可点「重试」。');
+      message.replaceChildren(document.createTextNode(notes.join(' ')));
+      if (failed.size) {
+        const retry = element('button', '重试');
+        retry.type = 'button';
+        retry.onclick = update;
+        message.append(retry);
+      }
+      document.dispatchEvent(new Event('preview-language-change'));
+      for (const container of dialog.querySelectorAll('.translations')) translations(container);
+      minimap.refresh();
+    }
+
+    for (const id of waiting) {
+      loadLocale(id).catch(() => failed.add(id)).finally(() => {
+        waiting.delete(id);
+        render();
+      });
+    }
+    render();
   }
+
 
   options.addEventListener('change', update);
   document.addEventListener('keydown', event => {
@@ -432,7 +486,8 @@ function populate(data) {
 }
 
 if (globalThis.RT_DIALOG_DATA) {
-  configureLanguages(globalThis.RT_DIALOG_DATA.localeIds).then(() => populate(globalThis.RT_DIALOG_DATA));
+  configureLanguages(globalThis.RT_DIALOG_DATA.localeIds);
+  populate(globalThis.RT_DIALOG_DATA);
 } else {
   status.textContent = "网页数据尚未生成";
 }
