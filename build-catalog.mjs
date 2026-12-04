@@ -105,7 +105,7 @@ try {
     longPath = undefined;
     if (!member.startsWith(root) || !member.endsWith('.jbp')) continue;
     const raw = read();
-    const startsDialog = raw.includes(', StartDialog"');
+    const startsDialog = /, (StartDialog|CommandStartDialog|EtudeBracketOverrideDialog)"/.test(raw);
     if (!startsDialog && !raw.includes(', Blueprint')) continue;
     const { AssetId: id, Data: data } = JSON.parse(raw);
     if (!id || !data) continue;
@@ -132,7 +132,7 @@ try {
       name: label, kind, key: data.Text?.m_Key || undefined, edges,
       markers: markers(data, kind), speakerId, portraitId: blueprintId(speaker.m_SpeakerPortrait),
       silent: Boolean(data.IsNarratorText || speaker.NoSpeaker),
-      speaker: kind === 'Answer' ? '玩家选项' : data.IsNarratorText ? '旁白' : speaker.NoSpeaker ? '无说话人' : undefined,
+      speaker: kind === 'Cue' && (data.IsNarratorText || speaker.NoSpeaker) ? '旁白' : undefined,
     };
     if (kind === 'Dialog') catalog.push({ id, path: relative });
   }

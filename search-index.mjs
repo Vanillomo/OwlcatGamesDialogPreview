@@ -15,9 +15,17 @@ const add = (map, key, value) => {
 const namedAliases = [
   ['Yremeryss', '伊芮梅莉斯', 'Yremeriss', 'Yremeris', 'Iremeryss', 'Iremeriss', 'Iremerris', 'Iremeris'],
   ['Pasqal', '帕斯卡', 'Pascal'],
+  ['Heinrix', '海因里希', 'Henrix', 'Heindrix', 'HeinrixCompanion', 'InterrogatorCompanion', 'InterrogatorlCompanion'],
 ];
 const aliasIdentity = new Map(namedAliases.flatMap(group =>
   group.map(alias => [normalize(alias), 'alias:' + normalize(group[0])])));
+
+// The local original text identifies Heinrix in these openings, while the Blueprint has no speaker reference.
+const verifiedOpenings = new Map([
+  ['845556d944ba4c1cac79be2da0a639b5', 'heinrix'], // Interrogator companion dialogue
+  ['41c3f47e96c14d7884aecfc5771a560a', 'heinrix'], // TalkWithoutHurry, first spoken line after narration
+  ['5c5e00adcd2d4f5f88a88d1b0a2ada15', 'heinrix'], // CommorraghHeinrix
+]);
 
 export function inspectSearchFields(data, kind, fields, starts, number) {
   const found = new Set();
@@ -29,8 +37,14 @@ export function inspectSearchFields(data, kind, fields, starts, number) {
     }
 
     const type = typeName(value);
-    if (type === 'StartDialog' && blueprintId(value.m_Dialogue)) {
-      add(starts, blueprintId(value.m_Dialogue), value.DialogueOwner);
+    const directDialog = type === 'StartDialog' ? value.m_Dialogue
+      : type === 'CommandStartDialog' ? value.m_Dialog
+      : type === 'EtudeBracketOverrideDialog' ? value.Dialog : undefined;
+    const dialogId = blueprintId(directDialog);
+    if (dialogId) {
+      const owner = type === 'StartDialog' ? value.DialogueOwner
+        : type === 'CommandStartDialog' ? value.Speaker : value.Unit;
+      add(starts, dialogId, owner);
     }
     if (type && kind) found.add(type);
     for (const [key, child] of Object.entries(value)) {
@@ -61,7 +75,8 @@ export function writeSearchIndex(output, { catalog, nodes, names, fields, starts
     if (asset.kind !== 'BlueprintUnit' && asset.kind !== 'BlueprintPortrait') continue;
     aliasesById[id] = aliasesFor(asset);
     if (asset.kind === 'BlueprintUnit') {
-      const identity = aliasIdentity.get(normalize(english[asset.nameKey]?.Text))
+      const identity = aliasIdentity.get(normalize(asset.label))
+        ?? aliasIdentity.get(normalize(english[asset.nameKey]?.Text))
         ?? aliasIdentity.get(normalize(chinese[asset.nameKey]?.Text));
       if (identity) {
         canonical.set(id, identity);
@@ -72,6 +87,33 @@ export function writeSearchIndex(output, { catalog, nodes, names, fields, starts
       if (asset.portrait) add(portraitUnits, asset.portrait, id);
     }
   }
+
+  const pitAliases = new Map();
+  const namedPitTargets = new Set(['glaito', 'eogunn', 'nuncius']);
+  for (const [id, asset] of Object.entries(names)) {
+    if (asset.kind !== 'BlueprintUnit') continue;
+    const identity = canonical.get(id) ?? id;
+    for (const name of aliasesById[id]) {
+      const alias = normalize(name);
+      if (asset.companion || namedPitTargets.has(alias)) add(pitAliases, alias, identity);
+    }
+  }
+
+  function pitCompanions(entry) {
+    const folder = entry.path.match(/\/(?:Chasm|Commorragh)\/Pit([A-Za-z]+)\/Pit\1_dialogue\.jbp$/i);
+    if (!folder) return [];
+    const token = normalize(folder[1]);
+    const alternate = { dog: 'glaito', manipulus: 'eogunn' }[token];
+    const fixed = aliasIdentity.get(token);
+    if (fixed && companions.has(fixed)) return [fixed];
+    const matches = pitAliases.get(alternate ?? token) ?? [];
+    const preferred = {
+      dog: 'glaitocybermastiffpetunit', manipulus: 'eoganncompanion', nuncius: 'manipulusnunciusskull',
+    }[token] ?? token + 'companion';
+    const identity = matches.find(id => normalize(names[id]?.label) === preferred) ?? matches[0];
+    return identity ? [identity] : [];
+  }
+
 
   function portraitAliases(id) {
     if (canonical.has(id)) return canonical.get(id);
@@ -109,13 +151,43 @@ export function writeSearchIndex(output, { catalog, nodes, names, fields, starts
     }
   }
 
+  function openingSpeaker(dialogId) {
+    function firstSpeaker(id, seen = new Set()) {
+      if (seen.has(id)) return;
+      const node = nodes[id];
+      if (node?.kind !== 'Cue') return;
+      if (!node.silent && node.key) {
+        return node.speakerId && aliasesById[node.speakerId] ? canonical.get(node.speakerId) ?? node.speakerId : undefined;
+      }
+      if (node.edges.length === 1 && node.edges[0].field === 'Continue') {
+        return firstSpeaker(node.edges[0].id, new Set([...seen, id]));
+      }
+    }
+
+    const verified = verifiedOpenings.get(dialogId);
+    if (verified) return aliasIdentity.get(verified);
+    const speakers = nodes[dialogId].edges.map(edge => firstSpeaker(edge.id));
+    const speaker = speakers[0];
+    return speaker && speakers.every(identity => identity === speaker) ? speaker : undefined;
+  }
+
+
   const nodeIds = Object.keys(nodes);
   const numbers = new Map(nodeIds.map((id, index) => [id, index]));
   const characterHits = new Map();
   const ownedDialogs = new Map();
-  const dialogNodes = catalog.map(({ id }, dialogNumber) => {
+  const openingDialogs = new Map();
+  const companionTasks = new Map();
+  const dialogNodes = catalog.map((entry, dialogNumber) => {
+    const { id } = entry;
+    const pit = pitCompanions(entry);
+    for (const companion of pit) add(companionTasks, companion, dialogNumber);
     const owners = [...new Set((starts.get(id) ?? []).map(ownerIdentity).filter(Boolean))];
-    for (const owner of owners) add(ownedDialogs, owner, dialogNumber);
+    if (!pit.length) for (const owner of owners) add(ownedDialogs, owner, dialogNumber);
+    if (!pit.length && !owners.length) {
+      const speaker = openingSpeaker(id);
+      if (speaker) add(openingDialogs, speaker, dialogNumber);
+    }
     const queue = [id];
     const visited = new Set(queue);
     for (const nodeId of queue) {
@@ -138,9 +210,9 @@ export function writeSearchIndex(output, { catalog, nodes, names, fields, starts
     }
     return queue.map(nodeId => numbers.get(nodeId));
   });
-  const characters = [...new Set([...characterHits.keys(), ...ownedDialogs.keys()])].map(id => ({
+  const characters = [...new Set([...characterHits.keys(), ...ownedDialogs.keys(), ...openingDialogs.keys(), ...companionTasks.keys()])].map(id => ({
     names: [...new Set(aliasesById[id])], companion: companions.has(id),
-    owned: ownedDialogs.get(id) ?? [], hits: characterHits.get(id) ?? [],
+    owned: ownedDialogs.get(id) ?? [], openings: openingDialogs.get(id) ?? [], tasks: companionTasks.get(id) ?? [], hits: characterHits.get(id) ?? [],
   }));
   function encodeOccurrences(numbers) {
     const segments = [];

@@ -3,67 +3,93 @@ const dialog = document.querySelector('#dialog');
 const status = document.querySelector('#status');
 
 const minimap = createMinimap(dialog, document.querySelector('#minimap'));
+const workspaceLayout = document.querySelector('main');
 const directoryToggle = document.querySelector('#directory-toggle');
-const sidebar = document.querySelector('#sidebar');
-const searchResults = document.querySelector('#search-results');
-const sidebarHandle = document.querySelector('#sidebar-handle');
-const widths = { directory: 320, search: 390 };
-let directoryCollapsed = false;
-let sidebarMode = 'directory';
+const searchToggle = document.querySelector('#search-toggle');
+const panes = {
+  directory: { panel: document.querySelector('#sidebar'), handle: document.querySelector('#sidebar-handle'), width: 320 },
+  search: { panel: document.querySelector('#search-results'), handle: document.querySelector('#search-handle'), width: 390 },
+};
+let directoryOpen = true;
+let searchActive = false;
+let searchOpen = false;
+let restoreDirectory;
 
-function resizeSidebar(width) {
-  const available = sidebar.parentElement.clientWidth;
-  const max = Math.max(210, available - 280);
-  const clamped = Math.max(210, Math.min(width, max));
-  widths[sidebarMode] = clamped;
-  sidebar.parentElement.style.setProperty('--sidebar-width', clamped + 'px');
-  sidebarHandle.setAttribute('aria-valuemin', '210');
-  sidebarHandle.setAttribute('aria-valuemax', String(max));
-  sidebarHandle.setAttribute('aria-valuenow', String(Math.round(clamped)));
+function layoutSidebars() {
+  const available = workspaceLayout.clientWidth;
+  const both = directoryOpen && searchOpen;
+  const min = 180;
+  const budget = Math.max(both ? min * 2 : min, available - 280);
+  const dirMax = Math.max(min, budget - (searchOpen ? min : 0));
+  const directoryWidth = Math.min(panes.directory.width, dirMax);
+  const searchMax = Math.max(min, budget - (directoryOpen ? directoryWidth : 0));
+  const searchWidth = Math.min(panes.search.width, searchMax);
+  for (const [name, open, width, max] of [
+    ['directory', directoryOpen, directoryWidth, Math.max(min, budget - (searchOpen ? searchWidth : 0))],
+    ['search', searchOpen, searchWidth, searchMax],
+  ]) {
+    const { panel, handle } = panes[name];
+    panel.hidden = !open;
+    handle.hidden = !open;
+    workspaceLayout.style.setProperty('--' + name + '-width', open ? width + 'px' : '0px');
+    workspaceLayout.style.setProperty('--' + name + '-handle', open ? '.42rem' : '0px');
+    handle.setAttribute('aria-valuemin', String(min));
+    handle.setAttribute('aria-valuemax', String(Math.round(max)));
+    handle.setAttribute('aria-valuenow', String(Math.round(width)));
+  }
+  workspaceLayout.classList.toggle('directory-open', directoryOpen);
+  workspaceLayout.classList.toggle('search-open', searchOpen);
+  directoryToggle.setAttribute('aria-expanded', String(directoryOpen));
+  directoryToggle.textContent = directoryOpen ? '收起目录' : '展开目录';
+  searchToggle.hidden = !searchActive;
+  searchToggle.setAttribute('aria-expanded', String(searchOpen));
+  searchToggle.textContent = searchOpen ? '收起搜索结果' : '展开搜索结果';
   minimap.refresh();
 }
 
-function setSidebar(mode) {
-  sidebarMode = mode;
-  const searching = mode === 'search';
-  const collapsed = !searching && directoryCollapsed;
-  folders.hidden = searching;
-  searchResults.hidden = !searching;
-  sidebar.hidden = collapsed;
-  sidebarHandle.hidden = collapsed;
-  sidebar.parentElement.classList.toggle('directory-collapsed', collapsed);
-  directoryToggle.setAttribute('aria-expanded', String(!searching && !collapsed));
-  directoryToggle.textContent = searching || collapsed ? '展开目录' : '收起目录';
-  resizeSidebar(widths[mode]);
+function setSearchResults(active) {
+  if (active && !searchActive) {
+    restoreDirectory = directoryOpen;
+    directoryOpen = false;
+  } else if (!active && searchActive && restoreDirectory !== undefined) {
+    directoryOpen = restoreDirectory;
+    restoreDirectory = undefined;
+  }
+  searchActive = active;
+  searchOpen = active;
+  layoutSidebars();
 }
 
 directoryToggle.addEventListener('click', () => {
-  if (sidebarMode === 'search') {
-    directoryCollapsed = false;
-    document.querySelector('#search-close').click();
-    directoryToggle.focus();
-  } else {
-    directoryCollapsed = !directoryCollapsed;
-    setSidebar('directory');
-  }
+  directoryOpen = !directoryOpen;
+  restoreDirectory = undefined;
+  layoutSidebars();
 });
+searchToggle.addEventListener('click', () => {
+  searchOpen = !searchOpen;
+  layoutSidebars();
+});
+for (const pane of Object.values(panes)) {
+  const { panel, handle } = pane;
+  const resize = width => {
+    pane.width = Math.max(180, Math.min(width, Number(handle.getAttribute('aria-valuemax'))));
+    layoutSidebars();
+  };
+  handle.addEventListener('pointerdown', event => {
+    if (event.button === 0) handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener('pointermove', event => {
+    if (handle.hasPointerCapture(event.pointerId)) resize(event.clientX - panel.getBoundingClientRect().left);
+  });
+  handle.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    resize(panel.clientWidth + (event.key === 'ArrowLeft' ? -20 : 20));
+  });
+}
+window.addEventListener('resize', layoutSidebars);
+layoutSidebars();
 
-sidebarHandle.addEventListener('pointerdown', event => {
-  if (event.button !== 0) return;
-  sidebarHandle.setPointerCapture(event.pointerId);
-});
-sidebarHandle.addEventListener('pointermove', event => {
-  if (sidebarHandle.hasPointerCapture(event.pointerId)) {
-    resizeSidebar(event.clientX - sidebar.getBoundingClientRect().left);
-  }
-});
-sidebarHandle.addEventListener('keydown', event => {
-  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-  event.preventDefault();
-  resizeSidebar(sidebar.clientWidth + (event.key === 'ArrowLeft' ? -20 : 20));
-});
-window.addEventListener('resize', () => resizeSidebar(widths[sidebarMode]));
-setSidebar('directory');
 
 function dialogPathParts(path) {
   return path.replace(/^World\/Dialogs\//, '').split('/');
@@ -172,9 +198,6 @@ function configureLanguages(ids) {
   }
 
   options.addEventListener('change', update);
-  document.addEventListener('pointerdown', event => {
-    if (picker.open && !picker.contains(event.target)) picker.open = false;
-  });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && picker.open) {
       picker.open = false;
@@ -190,6 +213,15 @@ function element(tag, text) {
   return node;
 }
 
+function nodeLink(id, label, className = 'graph-link') {
+  const link = element('a', label);
+  link.className = className;
+  link.href = '#node-' + id;
+  link.dataset.target = id;
+  return link;
+}
+
+
 function branch(data, id, rendered = new Set(), field, fromSequence = false) {
   const row = element('div');
   const card = element('section');
@@ -201,9 +233,7 @@ function branch(data, id, rendered = new Set(), field, fromSequence = false) {
     if (!entry) {
       card.append(element('p', '引用目标 ' + id));
     } else {
-      const link = element('a', '转到 ' + entry.name);
-      link.href = '#node-' + id;
-      card.append(link);
+      card.append(nodeLink(id, '转到 ' + entry.name));
     }
     return row;
   }
@@ -236,11 +266,7 @@ function branch(data, id, rendered = new Set(), field, fromSequence = false) {
         if (typeof part === 'string') {
           line.append(document.createTextNode(part));
         } else {
-          const link = element('a', part.label);
-          link.className = 'condition-link';
-          link.href = '#node-' + part.id;
-          link.dataset.target = part.id;
-          line.append(link);
+          line.append(nodeLink(part.id, part.label, 'condition-link'));
         }
       }
       block.append(line);
@@ -253,6 +279,20 @@ function branch(data, id, rendered = new Set(), field, fromSequence = false) {
     card.append(end);
   }
   if (entry.edges.length) {
+    let destinations;
+    for (const edge of entry.edges) {
+      const target = data.nodes[edge.id];
+      if (target?.kind !== 'Cue' && target?.kind !== 'Answer') continue;
+      if (!destinations) {
+        destinations = element('ul');
+        destinations.className = 'node-destinations';
+      }
+      const destination = element('li');
+      destination.append(nodeLink(edge.id, edge.field + ' · ' + target.name));
+      destinations.append(destination);
+    }
+    if (destinations) card.append(destinations);
+
     const children = element('div');
     children.className = 'children';
     for (const edge of entry.edges) {
@@ -293,9 +333,15 @@ function populate(data) {
     selected?.setAttribute('aria-current', 'true');
     currentEntry = entry;
     const graph = branch(data, entry.id);
-    dialog.replaceChildren(element('h1', entry.name), element('small', entry.path), graph);
+    const heading = document.querySelector('#dialog-heading');
+    const path = entry.path.replace(/\.jbp$/i, '').replaceAll('/', '\\');
+    document.querySelector('#dialog-name').textContent = entry.name;
+    document.querySelector('#dialog-path').textContent = path;
+    heading.hidden = false;
+    dialog.replaceChildren(graph);
+    minimap.show(graph, entry.id);
     dialog.scrollTo(0, 0);
-    minimap.show(graph);
+    setCurrentSearchGraph(graph);
   }
 
   function dialogFor(target) {
@@ -349,11 +395,12 @@ function populate(data) {
   }
 
   dialog.addEventListener('click', event => {
-    const link = event.target.closest('.condition-link');
+    const link = event.target.closest('.condition-link, .graph-link');
     if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     jumpTo(link.dataset.target, undefined, link.closest('section')?.id);
   });
+  const setCurrentSearchGraph = configureCurrentSearch(data, jumpTo);
   configureSearch(data, jumpTo);
 
 
@@ -361,13 +408,16 @@ function populate(data) {
     for (const [key, entry] of entries) {
       if (entry instanceof Map) {
         const details = element('details');
-        details.append(element('summary', key));
+        const label = element('summary', key);
+        label.title = key;
+        details.append(label);
         details.addEventListener('toggle', () => {
           if (details.open && details.childElementCount === 1) render(details, entry);
         });
         parent.append(details);
       } else {
         const button = element('button', entry.name);
+        button.title = entry.name;
         buttonsById.set(entry.id, button);
         button.onclick = () => showEntry(entry, button);
         parent.append(button);

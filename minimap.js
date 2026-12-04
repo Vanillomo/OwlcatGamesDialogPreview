@@ -2,6 +2,11 @@ function createMinimap(scroller, panel) {
   const canvas = panel.querySelector('canvas');
   const context = canvas.getContext('2d');
   const sizeButton = panel.querySelector('#overview-size');
+  const zoomInput = panel.querySelector('#overview-zoom');
+  const zoomOut = panel.querySelector('#overview-zoom-out');
+  const zoomIn = panel.querySelector('#overview-zoom-in');
+  let dialogId;
+  let zoom = 100;
   let graph;
   let geometry;
   let frame = 0;
@@ -93,6 +98,34 @@ function createMinimap(scroller, panel) {
     scroller.scrollBy(offset[0] * scroller.clientWidth / 3, offset[1] * scroller.clientHeight / 3);
   });
 
+  function applyZoom(value, keepCenter = false) {
+    const next = Math.min(Number(zoomInput.max), Math.max(Number(zoomInput.min), value));
+    const viewport = scroller.getBoundingClientRect();
+    const before = graph.getBoundingClientRect();
+    const centerX = viewport.left + scroller.clientWidth / 2;
+    const centerY = viewport.top + scroller.clientHeight / 2;
+    const ratio = next / zoom;
+    zoom = next;
+    zoomInput.value = String(next);
+    zoomInput.setAttribute('aria-valuetext', next + '%');
+    zoomOut.disabled = next <= Number(zoomInput.min);
+    zoomIn.disabled = next >= Number(zoomInput.max);
+    graph.style.zoom = String(next / 100);
+    if (keepCenter) {
+      const after = graph.getBoundingClientRect();
+      scroller.scrollTo(
+        scroller.scrollLeft + after.left + (centerX - before.left) * ratio - centerX,
+        scroller.scrollTop + after.top + (centerY - before.top) * ratio - centerY,
+      );
+    }
+    schedule(true);
+  }
+
+  zoomInput.addEventListener('input', () => applyZoom(Number(zoomInput.value), true));
+  zoomOut.addEventListener('click', () => applyZoom(zoom - 10, true));
+  zoomIn.addEventListener('click', () => applyZoom(zoom + 10, true));
+
+
   function setLarge(large) {
     panel.classList.toggle('is-large', large);
     sizeButton.textContent = large ? '返回对话图' : '放大导航';
@@ -117,11 +150,13 @@ function createMinimap(scroller, panel) {
   observer.observe(canvas);
   scroller.addEventListener('scroll', () => schedule(), { passive: true });
   return {
-    show(next) {
+    show(next, id) {
       if (graph) observer.unobserve(graph);
       graph = next;
       panel.hidden = false;
       observer.observe(graph);
+      applyZoom(dialogId === id ? zoom : 100);
+      dialogId = id;
       schedule(true);
     },
     refresh() { schedule(true); },

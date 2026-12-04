@@ -1,18 +1,111 @@
+function searchText(value) {
+  return value.normalize('NFKC')
+    .replace(/\{\/?(?:n|b|i|u|s|d|g|color|size)(?:\|[^{}]*)?\}/gi, '')
+    .replace(/\s+/g, ' ').trim();
+}
+
+async function searchLocales(ids) {
+  const ordered = [...new Set([...languages, ...ids])];
+  await Promise.allSettled(ordered.map(loadLocale));
+  return ordered.map(id => globalThis.RT_DIALOG_LOCALES?.[id]).filter(Boolean);
+}
+
+function matchingText(key, needle, locales) {
+  if (!key) return '';
+  for (const strings of locales) {
+    const source = strings[key];
+    if (!source) continue;
+    const text = searchText(source);
+    const from = text.toLowerCase().indexOf(needle);
+    if (from < 0) continue;
+    const start = Math.max(0, from - 30);
+    const end = Math.min(text.length, from + Math.max(100, needle.length));
+    return (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
+  }
+  return '';
+}
+
+function configureCurrentSearch(data, jump) {
+  const form = document.querySelector('#current-search');
+  const input = document.querySelector('#current-search-term');
+  const clear = document.querySelector('#current-search-clear');
+  const results = document.querySelector('#current-search-results');
+  const summary = results.querySelector('summary');
+  const list = document.querySelector('#current-search-list');
+  let entries = [];
+  let request = 0;
+
+  function reset() {
+    request++;
+    input.value = '';
+    results.hidden = true;
+    results.open = false;
+    list.replaceChildren();
+  }
+
+  async function run() {
+    const needle = searchText(input.value).toLowerCase();
+    if (!needle) { reset(); return; }
+    const current = ++request;
+    results.hidden = false;
+    results.open = true;
+    summary.textContent = '正在搜索…';
+    list.replaceChildren();
+    const locales = await searchLocales(data.localeIds);
+    if (request !== current) return;
+    let found = 0;
+    for (const [id, node] of entries) {
+      const excerpt = matchingText(node.key, needle, locales);
+      if (!excerpt) continue;
+      const button = element('button');
+      button.type = 'button';
+      button.className = 'current-search-hit';
+      button.append(element('strong', node.name), element('span', excerpt));
+      button.onclick = () => jump(id);
+      list.append(button);
+      found++;
+    }
+    summary.textContent = found ? found + ' 个匹配节点' : '没有匹配的文本';
+  }
+
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    run();
+  });
+  input.addEventListener('input', () => { if (!input.value.trim()) reset(); });
+  clear.addEventListener('click', () => { reset(); input.focus(); });
+  return graph => {
+    reset();
+    entries = Array.from(graph.querySelectorAll('section[id^="node-"]'), card => {
+      const id = card.id.slice(5);
+      return [id, data.nodes[id]];
+    });
+    input.disabled = false;
+    form.querySelector('[type="submit"]').disabled = false;
+    clear.disabled = false;
+  };
+}
+
+
 function configureSearch(data, jump) {
   const form = document.querySelector('#search-form');
   const term = document.querySelector('#search-term');
   const mode = document.querySelector('#search-mode');
-  const panel = document.querySelector('#search-results');
+  const clear = document.querySelector('#search-clear');
   const list = document.querySelector('#search-list');
   const count = document.querySelector('#search-count');
-  const close = document.querySelector('#search-close');
   const chapter = document.querySelector('#search-chapter');
   let loading;
   let revision = 0;
 
-  function closeResults(restoreFocus = false) {
+  function clearResults(restoreFocus = false) {
     revision++;
-    setSidebar('directory');
+    term.value = '';
+    count.textContent = "";
+    list.replaceChildren();
+    chapter.replaceChildren();
+    chapter.onchange = null;
+    setSearchResults(false);
     if (restoreFocus) term.focus();
   }
 
@@ -48,35 +141,49 @@ function configureSearch(data, jump) {
   }
 
 
-  function collect(index, query, searchMode) {
+  function collect(index, query, searchMode, locales) {
     const owned = new Map();
     const reactions = new Map();
     let companion = false;
+    const excerpts = new Map();
     function add(category, dialog, node) {
       if (!category.has(dialog)) category.set(dialog, new Set());
       category.get(dialog).add(node);
     }
 
-    if (searchMode === 'character') {
+    if (searchMode === 'dialog') {
       const name = normalize(query);
-      if (!name) return { owned, reactions, companion };
+      if (name) data.catalog.forEach((entry, position) => {
+        if (normalize(data.nodes[entry.id].name).includes(name)) owned.set(position, "name");
+      });
+    } else if (searchMode === 'character') {
+      const name = normalize(query);
+      if (!name) return { owned, reactions, companion, excerpts };
       const exact = index.characters.filter(person => person.names.some(alias => normalize(alias) === name));
       const identities = exact.length ? exact : index.characters.filter(person =>
         person.names.some(alias => normalize(alias).includes(name)));
       companion = identities.some(person => person.companion);
       for (const person of identities) {
-        for (const dialog of person.owned) owned.set(dialog, new Set());
+        for (const dialog of person.openings ?? []) if (!owned.has(dialog)) owned.set(dialog, 'opening');
+        for (const dialog of person.owned) owned.set(dialog, 'owner');
+        for (const dialog of person.tasks ?? []) owned.set(dialog, 'task');
         for (const [dialog, node, source] of person.hits) {
           if (source & 3) add(reactions, dialog, node);
         }
       }
     } else {
-      const needle = query.toLowerCase();
-      const terms = Object.keys(index.fields).filter(field => field.toLowerCase().includes(needle));
-      const exact = terms.filter(field => field.toLowerCase() === needle);
+      const needle = searchText(query).toLowerCase();
+      if (!needle) return { owned, reactions, companion, excerpts };
+      const terms = Object.keys(index.fields).filter(field => searchText(field).toLowerCase().includes(needle));
       const occurrences = new Set();
-      for (const field of exact.length ? exact : terms) {
+      for (const field of terms) {
         for (const node of fieldNodes(index.fields[field])) occurrences.add(node);
+      }
+      for (const [number, id] of index.nodeIds.entries()) {
+        const excerpt = matchingText(data.nodes[id].key, needle, locales);
+        if (!excerpt) continue;
+        excerpts.set(id, excerpt);
+        occurrences.add(number);
       }
       index.dialogNodes.forEach((nodes, dialog) => {
         for (const node of nodes) {
@@ -84,19 +191,21 @@ function configureSearch(data, jump) {
         }
       });
     }
-    return { owned, reactions, companion };
+    return { owned, reactions, companion, excerpts };
   }
 
   function folder(parent, name, className = 'search-tree') {
     const details = element('details');
     details.className = className;
     details.open = true;
-    details.append(element('summary', name));
+    const label = element('summary', name);
+    label.title = name;
+    details.append(label);
     parent.append(details);
     return details;
   }
 
-  function renderTree(parent, matchesByDialog, index, wholeDialog = false) {
+  function renderTree(parent, matchesByDialog, index, wholeDialog = false, excerpts = new Map()) {
     const directories = new Map();
     function branchFor(parts) {
       if (!parts.length) return parent;
@@ -114,6 +223,9 @@ function configureSearch(data, jump) {
         const button = element('button', data.nodes[entry.id].name);
         button.type = 'button';
         button.className = 'search-node search-dialog-entry';
+        button.title = data.nodes[entry.id].name;
+        if (matches === 'opening') button.append(element('small', ' · 开场说话人'));
+        if (matches === 'task') button.append(element('small', ' · 同伴任务'));
         button.onclick = () => jump(entry.id, entry);
         parentFolder.append(button);
         continue;
@@ -131,11 +243,12 @@ function configureSearch(data, jump) {
         button.onclick = () => jump(id, entry);
         const title = element('span', node.name);
         title.className = 'search-node-title';
+        title.title = node.name;
         button.append(title);
         if (node.key) {
-          const preview = element('span', sidebarPreview(node));
+          const preview = element('span', excerpts.get(id) ?? sidebarPreview(node));
           preview.className = 'search-preview';
-          preview.dataset.id = id;
+          if (!excerpts.has(id)) preview.dataset.id = id;
           button.append(preview);
         }
         row.append(button);
@@ -146,7 +259,7 @@ function configureSearch(data, jump) {
   }
 
   function render(index, result, searchMode) {
-    const { owned, reactions, companion } = result;
+    const { owned, reactions, companion, excerpts } = result;
     const selectedChapter = chapter.value;
     const pathGroup = position => {
       const parts = dialogPathParts(data.catalog[position].path);
@@ -162,8 +275,12 @@ function configureSearch(data, jump) {
     const filter = entries => new Map([...entries].filter(([position]) => inChapter(position)));
     count.textContent = filtered.length ? filtered.length + ' 段对话' : '没有匹配的对话';
     list.replaceChildren();
+    if (searchMode === 'dialog') {
+      renderTree(list, filter(owned), index, true);
+      return;
+    }
     if (searchMode === 'field' || !filtered.length) {
-      renderTree(list, filter(reactions), index);
+      renderTree(list, filter(reactions), index, false, excerpts);
       return;
     }
 
@@ -182,16 +299,18 @@ function configureSearch(data, jump) {
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const query = term.value.trim();
-    if (!query) { closeResults(); term.focus(); return; }
+    if (!query) { clearResults(true); return; }
     const request = ++revision;
     const searchMode = mode.value;
-    setSidebar('search');
+    setSearchResults(true);
     list.replaceChildren();
     count.textContent = '正在搜索…';
     try {
-      const index = await load();
+      const index = searchMode === 'dialog' ? undefined : await load();
       if (request !== revision) return;
-      const groups = collect(index, query, searchMode);
+      const locales = searchMode === 'field' ? await searchLocales(data.localeIds) : [];
+      if (request !== revision) return;
+      const groups = collect(index, query, searchMode, locales);
       chapter.value = '';
       render(index, groups, searchMode);
       chapter.onchange = () => render(index, groups, searchMode);
@@ -200,12 +319,12 @@ function configureSearch(data, jump) {
     }
   });
 
-  close.addEventListener('click', () => closeResults(true));
-  document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !panel.hidden) closeResults(true);
+  clear.addEventListener('click', () => clearResults(true));
+  term.addEventListener('input', () => {
+    if (!term.value.trim()) clearResults();
   });
   document.addEventListener('preview-language-change', () => {
-    for (const preview of list.querySelectorAll('.search-preview')) {
+    for (const preview of list.querySelectorAll('.search-preview[data-id]')) {
       preview.textContent = sidebarPreview(data.nodes[preview.dataset.id]);
     }
   });
